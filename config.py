@@ -21,25 +21,18 @@ class Config:
     cam_w: int = 640
     cam_h: int = 480
     intrinsics_path: str = "intrinsics.npz"   # optional (calibrate_intrinsics.py)
+    # ---- tracking mode: "marker" = coloured tip | "finger" = index finger (MediaPipe)
+    tracking: str = "marker"
     # ---- marker segmentation (HSV, hue in degrees 0..360) --------------------
     h_min: float = 85.0       # default marker: bright GREEN sticker / LED / cap
     h_max: float = 160.0
     s_min: float = 0.45
     v_min: float = 0.35
-    # "marker" = coloured tip | "finger" = index finger with MediaPipe | "skin" = own skin-colour finger tracker
-    tracking: str = "marker"
-    hand_max_hands: int = 2
-    hand_model_path: str = "models/hand_landmarker.task"
-    hand_model_url: str = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
-                           "hand_landmarker/float16/1/hand_landmarker.task")
     min_area: int = 12        # minimum number of mask pixels (at detection scale)
-    # ---- index-finger tracking (skin segmentation in YCrCb, 0..255) ----------
-    skin_cr: list = field(default_factory=lambda: [135, 175])
-    skin_cb: list = field(default_factory=lambda: [85, 130])
-    skin_y_min: float = 60.0
-    finger_stride: int = 3
-    finger_min_area: int = 60
     detect_stride: int = 2    # process one pixel out of 2 in x and y (speed)
+    # ---- finger tracking (MediaPipe) -------------------------------------------
+    hand_max_hands: int = 2
+    finger_smooth: float = 0.3   # 1 = no delay, lower = smoother but laggier
     # ---- pointer stabilisation (board pixels) --------------------------------
     filt_min_alpha: float = 0.25
     filt_max_alpha: float = 0.85
