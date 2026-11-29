@@ -257,8 +257,8 @@ class App:
         img[:] = BG
         if pg != "main": fill_rect(img, 0, 0, W, TOP, C_BAR)
         if pg == "main":                                            # page content, under the drawing layers
-            put_center(img, "Computer Vision Practical Project", W // 2, 100, 1.6, C_ACC, 4)
-            put_center(img, "Point with the marker or index finger, NEXT = left click, PREVIOUS = right click", W // 2, 150, 0.8, GREY, 2)
+            put_center(img, "SMART INTERACTIVE WHITEBOARD", W // 2, 100, 1.6, C_ACC, 4)
+            put_center(img, "Point with the marker, NEXT = left click, PREVIOUS = right click", W // 2, 150, 0.8, GREY, 2)
         elif pg == "lesson":
             lesson.draw_slide(img, self.lesson_idx, TOP)
             put_text(img, f"{self.lesson_idx + 1}/{lesson.N_SLIDES}", W - 110, TOP + 60, 0.9, GREY, 2)
