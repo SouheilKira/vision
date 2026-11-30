@@ -10,7 +10,7 @@ class Camera:
     def __init__(self, cfg):
         idx = cfg.camera_index
         # DirectShow on Windows starts faster and honours the resolution request
-        self.cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(idx)
+        self.cap = cv2.VideoCapture(idx, cv2.CAP_MSMF) if os.name == "nt" else cv2.VideoCapture(idx)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.cam_w)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.cam_h)
         if not self.cap.isOpened():

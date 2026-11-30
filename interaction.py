@@ -1,15 +1,13 @@
 """Whiteboard UI state machine: set_pointer(pos | None) + click('left' | 'right') in, render() -> BGR image out.
 LEFT click: press the button under the pointer / pen down<->up on a canvas / grab<->drop an object.
 RIGHT click: pen up if drawing, drop if dragging, otherwise back one level.
-Pages: main -> lesson | draw | images -> viewer | objects | settings -> validate | quit"""
+Pages: main -> draw | objects | settings -> validate | quit"""
 import time
-from collections import defaultdict, namedtuple
-from functools import lru_cache, partial
+from collections import namedtuple
+from functools import partial
 import numpy as np
-import lesson
 from graphics import (rgb, fill_rect, blend_rect, rect_outline, fill_circle, circle_outline, draw_line, put_text,
-                      text_size, resize_nn, render_view)
-from sample_images import load_images
+                      text_size)
 
 # ---- constants (colours are BGR) ---------------------------------------------------------------
 BG, INK, GREY, RED = (252, 252, 250), (40, 40, 40), (140, 140, 140), rgb(200, 30, 30)
@@ -39,8 +37,7 @@ def hit_object(o, p):
     return abs(p[0] - o["x"]) <= kw * o["s"] and abs(p[1] - o["y"]) <= kh * o["s"]
 
 
-class Btn(namedtuple("Btn", "rect label fn selected color thumb swatch", defaults=(False, C_BTN, None, None))):
-    """thumb = image name drawn inside the button, swatch = colour disc instead of text."""
+class Btn(namedtuple("Btn", "rect label fn selected color swatch", defaults=(False, C_BTN, None))):
     def contains(self, p): return self.rect[0] <= p[0] < self.rect[2] and self.rect[1] <= p[1] < self.rect[3]
 
 
@@ -75,7 +72,7 @@ class App:
     def __init__(self, cfg):
         self.cfg, self.W, self.H = cfg, cfg.board_w, cfg.board_h
         self.flags = {"show_pointer": True, "show_status": True, "debug": False, "tracking": cfg.tracking}
-        self.requests, self.image_items = [], load_images(cfg.images_dir)      # requests: 'calibrate' | 'quit' | 'debug'
+        self.requests = []  # requests: 'calibrate' | 'quit' | 'debug'
         self.pointer, self.pointer_fresh, self.flash, self.last_event = None, False, None, "-"
         self.reset()
 
@@ -83,9 +80,8 @@ class App:
     def _set(self, **attrs): self.__dict__.update(attrs)
 
     def reset(self):
-        self._set(page="main", history=[], canvas=DrawingLayer(self.W, self.H), annot=defaultdict(partial(DrawingLayer, self.W, self.H)),
-                  pen_color=0, pen_thick=1, eraser=False, pen_down=False, lesson_idx=0, annotate=False,
-                  cur_image=None, zoom=1.0, vc=(0.0, 0.0), view_scale=1.0, val=None)
+        self._set(page="main", history=[], canvas=DrawingLayer(self.W, self.H),
+                  pen_color=0, pen_thick=1, eraser=False, pen_down=False, val=None)
         self._reset_objects()
 
     def _reset_objects(self): self._set(objects=[dict(o) for o in OBJECTS], grabbed=None)
@@ -99,12 +95,11 @@ class App:
         if (layer := self.active_layer()) is not None: layer.break_()
 
     def active_layer(self):
-        """Layer the pen writes on right now (annotation layers are created on demand), else None."""
+        """Drawing layer currently receiving pen strokes, or None."""
         if self.page == "draw": return self.canvas
-        if self.page == "lesson" and self.annotate: return self.annot[self.lesson_idx]
 
-    def _layer_op(self, op):             # Undo / Clear; on a slide this also works while annotation mode is off
-        layer = self.annot[self.lesson_idx] if self.page == "lesson" else self.active_layer()
+    def _layer_op(self, op):
+        layer = self.active_layer()
         if layer is not None: getattr(layer, op)()
 
     # ---- inputs --------------------------------------------------------------------------------
@@ -136,10 +131,6 @@ class App:
             self.pen_down = True
             layer.begin(PEN_COLORS[self.pen_color][1], ERASER_SIZE if self.eraser else PEN_THICK[self.pen_thick][1], self.eraser)
             layer.add_point(p)
-        elif pg == "viewer" and self.cur_image is not None:         # centre the view on the click
-            ih, iw = self.cur_image.shape[:2]
-            self.vc = (clamp(self.vc[0] + (p[0] - self.W / 2) / self.view_scale, 0, iw),
-                       clamp(self.vc[1] + (p[1] - TOP - (self.H - TOP) / 2) / self.view_scale, 0, ih))
         elif pg == "objects":                                       # drop, or grab the top-most object under the pointer
             i = next((i for i in reversed(range(len(self.objects))) if hit_object(self.objects[i], p)), None)
             if self.grabbed is None and i is not None:
@@ -149,27 +140,6 @@ class App:
         elif pg == "validate" and v is not None and v["idx"] < len(v["targets"]):
             t = v["targets"][v["idx"]]
             v["errs"].append(float(np.hypot(p[0] - t[0], p[1] - t[1]))); v["idx"] += 1
-
-    # ---- actions -------------------------------------------------------------------------------
-    @lru_cache(maxsize=None)                                        # one App per process, so caching on self is fine
-    def _image(self, i):
-        img = self.image_items[i][1]()                              # full-size image, loaded once (grey if it fails)
-        return np.full((480, 640, 3), 200, np.uint8) if img is None else img
-
-    @lru_cache(maxsize=None)
-    def _thumb(self, name, w, h):                                   # image `name` scaled to fit w x h
-        img = self._image([n for n, _ in self.image_items].index(name))
-        s = min(w / img.shape[1], h / img.shape[0])
-        return resize_nn(img, max(1, int(img.shape[1] * s)), max(1, int(img.shape[0] * s)))
-
-    def _zoom_reset(self): self._set(zoom=1.0, vc=(self.cur_image.shape[1] / 2.0, self.cur_image.shape[0] / 2.0))
-    def _zoom_by(self, f): self.zoom = clamp(self.zoom * f, 1.0, 16.0)
-    def _step(self, d): self.lesson_idx = clamp(self.lesson_idx + d, 0, lesson.N_SLIDES - 1)
-    def _toggle_annotate(self): self._lift_pen(); self.annotate = not self.annotate
-
-    def _open_image(self, i):
-        self.cur_image = self._image(i)
-        self._zoom_reset(); self.goto("viewer")
 
     def _toggle(self, key):
         self.flags[key] = not self.flags[key]
@@ -198,13 +168,8 @@ class App:
         pg, f, v, W = self.page, self.flags, self.val, self.W
         uc = [("Undo", partial(self._layer_op, "undo")), ("Clear", partial(self._layer_op, "clear"))]
         if pg == "main":
-            pages = [(p.capitalize(), partial(self.goto, p)) for p in ("lesson", "draw", "images", "objects", "settings")]
-            return self._cards(pages + [("Quit", partial(self.requests.append, "quit"))], 3, 80, W - 80)
-        if pg == "lesson":
-            return self._bar(("< Prev", partial(self._step, -1)), ("Next >", partial(self._step, 1)),
-                             ("Annotate", self._toggle_annotate, {"selected": self.annotate}), *uc,
-                             ("Color", lambda: self._set(pen_color=(self.pen_color + 1) % len(PEN_COLORS)),
-                              {"color": PEN_COLORS[self.pen_color][1]}))
+            pages = [(p.capitalize(), partial(self.goto, p)) for p in ("draw", "objects", "settings")]
+            return self._cards(pages + [("Quit", partial(self.requests.append, "quit"))], 2, 80, W - 80)
         if pg == "draw":
             pen = not self.eraser
             return self._bar(*[("", partial(self._set, pen_color=i, eraser=False), {"swatch": c, "selected": self.pen_color == i and pen})
@@ -212,13 +177,6 @@ class App:
                              *[(n, partial(self._set, pen_thick=i, eraser=False), {"selected": self.pen_thick == i and pen})
                                for i, (n, _) in enumerate(PEN_THICK)],
                              ("Eraser", lambda: self._set(eraser=not self.eraser), {"selected": self.eraser}), *uc)
-        if pg == "images":
-            rects = grid_rects(3, 2, 60, TOP + 30, W - 60, self.H - 50)
-            return self._bar() + [Btn(r, n, partial(self._open_image, i), color=C_BAR, thumb=n)
-                                  for i, (r, (n, _)) in enumerate(zip(rects, self.image_items))]
-        if pg == "viewer":
-            return self._bar(("Gallery", self.back), ("Zoom +", partial(self._zoom_by, 1.5)),
-                             ("Zoom -", partial(self._zoom_by, 1 / 1.5)), ("Reset", self._zoom_reset))
         if pg == "objects": return self._bar(("Reset objects", self._reset_objects))
         if pg == "settings":
             toggles = [(f"{n}: {'ON' if f[k] else 'OFF'}", partial(self._toggle, k))
@@ -238,12 +196,7 @@ class App:
         col = np.array(b.color, float)
         if self.pointer is not None and b.contains(self.pointer): col = col * 0.75 + 255 * 0.25     # hover: lighten
         fill_rect(img, x0, y0, x1, y1, col.astype(np.uint8))
-        if b.thumb is not None:
-            th = self._thumb(b.thumb, w - 20, h - 60)
-            tx = x0 + (w - th.shape[1]) // 2
-            img[y0 + 10:y0 + 10 + th.shape[0], tx:tx + th.shape[1]] = th
-            put_center(img, b.label, cx, y1 - 18, 0.8, INK, 2)
-        elif b.swatch is not None: fill_circle(img, cx, cy, 18, b.swatch)
+        if b.swatch is not None: fill_circle(img, cx, cy, 18, b.swatch)
         else:
             big = h > 150
             scale, thick = (1.4, 3) if big else (0.7, 2)
@@ -259,25 +212,16 @@ class App:
         if pg == "main":                                            # page content, under the drawing layers
             put_center(img, "SMART INTERACTIVE WHITEBOARD", W // 2, 100, 1.6, C_ACC, 4)
             put_center(img, "Point with the marker, NEXT = left click, PREVIOUS = right click", W // 2, 150, 0.8, GREY, 2)
-        elif pg == "lesson":
-            lesson.draw_slide(img, self.lesson_idx, TOP)
-            put_text(img, f"{self.lesson_idx + 1}/{lesson.N_SLIDES}", W - 110, TOP + 60, 0.9, GREY, 2)
         elif pg == "draw":
             rect_outline(img, 0, TOP, W, H, (200, 200, 200), 3)
             if self.canvas.empty() and not self.pen_down:
                 put_center(img, "Left click = pen down / up    Right click = pen up / back", W // 2, H // 2, 0.9, (190, 190, 190), 2)
-        elif pg == "viewer" and self.cur_image is not None:
-            img[TOP:], self.view_scale = render_view(self.cur_image, self.zoom, *self.vc, W, H - TOP, (225, 225, 225))
-            for col, th in (((255, 255, 255), 4), (INK, 2)):        # zoom label with a white halo
-                put_text(img, f"zoom x{self.zoom:.2f}", W - 190, H - 30, 0.8, col, th)
         elif pg == "objects":
             put_text(img, "Left click: grab / drop an object. Right click: drop.", 40, TOP + 50, 0.9, GREY, 2)
             for i, o in enumerate(self.objects): self._draw_object(img, o, self.grabbed is not None and self.grabbed["i"] == i)
         elif pg == "validate": self._draw_validate(img)
         elif pg == "settings": put_center(img, "Settings", W // 2, 150, 1.2, C_ACC, 3)
-        elif pg == "images": put_text(img, "Choose an image", 200, TOP + 22, 0.7, GREY, 2)
-        if pg == "draw": self.canvas.composite(img)                 # drawing layers, then buttons / status / pointer on top
-        elif pg == "lesson" and self.lesson_idx in self.annot: self.annot[self.lesson_idx].composite(img)
+        if pg == "draw": self.canvas.composite(img)                 # drawing layer, then buttons / status / pointer on top
         for b in self.buttons(): self._draw_button(img, b)
         if self.flags["show_status"]: self._draw_status(img)
         self._draw_pointer(img)
